@@ -1,10 +1,8 @@
-lr: 0.0001
-batch_size: 4
+lr: 0.001
+batch_size: 8
 image_size: 256
 encoder: resnet34
-
-root: database_nifti
-classes: 4
-epochs: 20
-
-
+encoder_weights: imagenet
+root: data/CAMUS_public
+classes: 2
+epochs: 30

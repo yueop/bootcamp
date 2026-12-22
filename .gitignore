@@ -1,3 +1,5 @@
 /.vscode
 /data
 /models.py
+/runs/
+__pycache__/
