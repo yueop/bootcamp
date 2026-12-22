@@ -6,11 +6,23 @@ from pathlib import Path
 
 cfg = yaml.safe_load(Path(__file__).with_name("config.yaml").read_text(encoding="UTF-8"))
 
-if __name__ == "__main__":
-    m = smp.Unet(cfg["encoder"], in_channels=1, classes=cfg["classes"])
-    #ce = torch.nn.CrossEntropyLoss()
-    dice_loss = smp.losses.DiceLoss(mode="multiclass")
-    m = m.cuda()
-    opt = torch.optim.Adam(m.parameters(), cfg["lr"])
-    x = torch.randn(2,1,256,256).cuda()
-    print(m(x).shape)
+class Unet(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.net = smp.Unet(cfg["encoder"], in_channels=1, classes=cfg["classes"])
+
+    def forward(self,x):
+        return self.net(x)
+
+class DeepLabV3Plus(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.net = smp.DeepLabV3Plus(cfg["encoder"], in_channels=1, classes=cfg["classes"])
+    
+    def forward(self,x):
+        return self.net(x)
+
+ce = torch.nn.CrossEntropyLoss()                    
+dice_loss = smp.losses.DiceLoss(mode="multiclass")          #영역 겹침 확인 픽셀마다 4개 클래스 중 1개만 정답         
+m = m.cuda()
+opt = torch.optim.Adam(m.parameters(), cfg["lr"])           #Adam은 가중치마다 학습 폭을 자동 조절하고 최근 기울기에 반영
