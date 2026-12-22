@@ -37,10 +37,3 @@ class DeepLabV3Plus(nn.Module):
 
 ce = nn.CrossEntropyLoss()
 dice_loss = smp.losses.DiceLoss(mode="multiclass")
-
-
-if __name__ == "__main__":
-    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    model = build_model().to(device)
-    x = torch.randn(2, 1, 256, 256, device=device)
-    print(model(x).shape)
