@@ -3,3 +3,4 @@
 /models.py
 /runs/
 __pycache__/
+*.md
