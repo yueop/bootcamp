@@ -56,12 +56,16 @@ class CamusDataset(Dataset):
         self.augment = augment and split == "training"
         self.directory = root / "database_nifti"
 
+        self.samples = [(patient, view, phase) for patient in self.patients for view in ["2CH", "4CH"] for phase in ["ED", "ES"]]
+
+
+
     def __len__(self):
-        return len(self.patients)
+        return len(self.samples)
 
     def __getitem__(self, index):
-        patient = self.patients[index]
-        prefix = self.directory / patient / f"{patient}_4CH_ED"
+        patient, view, phase = self.samples[index]
+        prefix = self.directory / patient / f"{patient}_{view}_{phase}"
         image = self.read_frame(f"{prefix}.nii.gz")
         mask = self.read_frame(f"{prefix}_gt.nii.gz")
         if image.shape != mask.shape:
