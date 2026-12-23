@@ -4,16 +4,12 @@
     streamlit run app2.py
 
 사용법
-- 아래 MODELS에 모델 5개의 이름과 체크포인트(best.pth) 경로를, PATIENT_IDS에 볼 환자 번호를 적는다.
-- 사이드바에서 모델 하나를 고르면 그 모델의 결과가, '전체 비교'를 고르면 5개가 한 화면에 나온다.
+- 아래 MODEL에 모델 이름과 체크포인트(best.pth) 경로를, PATIENT_IDS에 볼 환자 번호를 적는다.
 
 필요 조건
 - runs/<실행폴더>/best.pth  (train.py가 만든 체크포인트)
 - data/CAMUS_public/database_nifti  (config.yaml의 root)
 """
-import base64
-import html
-from io import BytesIO
 from pathlib import Path
 
 import numpy as np
@@ -29,22 +25,15 @@ from models import build_model, cfg
 from simpson import biplane_ef             # 박출률 계산은 simpson.py에서 고친다
 
 # ───────────────────────── 여기만 수정하세요 ─────────────────────────
-# [1] 모델: path는 저장소 폴더 기준 경로 또는 절대 경로. 비워 두면 '예측 결과 자리'로 표시된다.
+# [1] 모델: path는 저장소 폴더 기준 경로 또는 절대 경로.
 #     모델 구조(U-Net, DeepLabV3+ 등)와 클래스 수(2 또는 4)는 가중치를 보고 자동으로 찾는다.
 #     256이 아닌 크기로 학습한 모델은 "size": 384 처럼 입력 크기를 함께 적는다.
-MODELS = [
-    {"name": "U-Net",      "path": "runs/20261222_163745_538596/best.pth"},
-    {"name": "DeepLabV3+", "path": ""},
-    {"name": "모델 3",      "path": ""},
-    {"name": "모델 4",      "path": ""},
-    {"name": "모델 5",      "path": ""},
-]
+MODEL = {"name": "U-Net", "path": "runs/20261222_163745_538596/best.pth"}
 
 # [2] 테스트 대상 환자: 사이드바에 보여 줄 환자 번호
 #     범위로 지정: range(401, 451) → 401~450번   /   직접 지정: [401, 408, 420]
 PATIENT_IDS = range(401, 451)
 # ─────────────────────────────────────────────────────────────────────
-ALL = "전체 비교"
 
 ROOT = Path(__file__).resolve().parent
 DATA = ROOT / cfg["root"]
@@ -237,26 +226,6 @@ def ef_badge(ef):
     return ":yellow-badge[경도 저하]" if ef >= 40 else ":red-badge[저하]"
 
 
-# ───────────────────────── 전체 비교 화면 ─────────────────────────
-STYLE = """<style>
-.block-container{padding:3.2rem 2.5rem 1rem}
-.block-container table{width:100%;word-break:keep-all}
-.lv-head{display:flex;flex-wrap:wrap;align-items:center;gap:6px 14px;margin-bottom:12px}
-.lv-head b{font-size:1.6rem}.lv-head .legend{margin-left:auto}
-.lv-strip{display:grid;grid-template-columns:repeat(5,1fr);background:#000;color:#fff;border-radius:8px;overflow:hidden;margin-bottom:2rem}
-.lv-strip>div+div{border-left:1px solid #3a3d47}.lv-strip img{width:100%;display:block}
-.lv-cap{display:flex;justify-content:space-between;gap:8px;padding:8px 12px;background:#181a21;font-size:.9rem}
-.lv-none{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;padding:8px;color:#b4b8c4;text-align:center}
-.lv-none small{overflow-wrap:anywhere}
-</style>"""
-
-
-def data_uri(rgb):
-    buffer = BytesIO()
-    same_size(rgb).save(buffer, "JPEG", quality=90)
-    return "data:image/jpeg;base64," + base64.b64encode(buffer.getvalue()).decode()
-
-
 def paint(labels, alpha):
     """원본 위에 체크한 구조를 칠한다."""
     image = base
@@ -280,51 +249,6 @@ def legend():
     return "".join(items)
 
 
-def lv_only_note(opened):
-    """좌심실만 학습한 모델이 있으면 알려 준다."""
-    names = [spec["name"] for spec, meta, _ in opened if meta and meta["classes"] < 4]
-    return f" ({', '.join(names)}: 좌심실만 학습)" if names else ""
-
-
-def show_comparison(opened, img_gt, patient, view, phase, quality, official):
-    """위: 모델별 예측을 이어 붙인 한 줄, 아래: 원본, 정답, 비교 표."""
-    w, h = VIEW_SIZE
-    truth = compute_ef(patient)
-    cells = ""
-    rows = f"| **정답 (GT)** | — | — | — | {truth['ef']:.1f}% | {ef_badge(truth['ef'])} | 기준 |\n" if truth else ""
-    for spec, meta, reason in opened:
-        name, score, line = html.escape(spec["name"]), "—", "— | — | — | — | — | —"
-        if meta is None:
-            body = (f"<div class='lv-none' style='aspect-ratio:{w}/{h}'>예측 결과 자리"
-                    f"<small>{html.escape(reason)}</small></div>")
-        else:
-            pred = predict_frame(meta["source"], patient, view, phase)
-            scores = [f"{x[0]:.3f}" if x else "—" for x in label_scores(pred, meta["classes"])]
-            ef = compute_ef(patient, meta["source"])
-            value = f"{ef['ef']:.1f}% | {ef_badge(ef['ef'])}" if ef else "— | —"
-            gap = f"{ef['ef'] - truth['ef']:+.1f}%p" if ef and truth else "—"
-            score, line = scores[0], f"{' | '.join(scores)} | {value} | {gap}"
-            body = f"<img alt='{name} 예측' src='{data_uri(draw_prediction(pred))}'>"
-        cells += f"<div><div class='lv-cap'><b>{name}</b><span>Dice {score}</span></div>{body}</div>"
-        rows += f"| {name} | {line} |\n"
-
-    st.markdown(STYLE + "<div class='lv-head'><b>LV Segmentation Demo</b>"
-                f"<span>{patient} · {view} · {phase} | {ALL} | 화질 {html.escape(quality or '정보 없음')}</span>"
-                f"<span class='legend'>{legend()}</span></div>"
-                f"<div class='lv-strip'>{cells}</div>", unsafe_allow_html=True)
-
-    c1, c2, c3 = st.columns([1, 1, 2.6])
-    for column, title, image in ((c1, "원본", base), (c2, "정답 (GT)", img_gt)):
-        column.markdown(f"**{title}**")
-        show_image(column, image, None)
-    c3.markdown(f"**모델 비교** (구조별 값은 Dice)\n\n| 모델 | 좌심실 | 심근 | 좌심방 | 박출률 | 구간 | 정답과 차이 |\n"
-                f"|:--|--:|--:|--:|--:|:--|--:|\n{rows}")
-    c3.caption("정답과 차이 = 모델 마스크로 구한 박출률 − 정답 마스크로 구한 박출률. 0에 가까울수록 정확합니다."
-               + ("" if official is None else f" (참고: CAMUS 공식 박출률 {official:.0f}%)"))
-    st.caption("Dice는 지금 보는 영상 한 장 기준(그림 위 값은 좌심실), 박출률은 2CH·4CH의 ED·ES 네 장으로 구합니다. "
-               "교육용 프로젝트이며 의료 진단에 사용할 수 없습니다." + lv_only_note(opened))
-
-
 # ───────────────────────── 사이드바 ─────────────────────────
 st.sidebar.header("설정")
 
@@ -332,8 +256,6 @@ if not (DATA / "database_nifti").is_dir():
     st.error(f"데이터 폴더를 찾지 못했습니다: {DATA / 'database_nifti'}")
     st.stop()
 
-choice = st.sidebar.selectbox("모델", [spec["name"] for spec in MODELS] + [ALL])
-opened = [(spec, *open_model(spec)) for spec in MODELS if choice in (ALL, spec["name"])]
 patients = [f"patient{i:04d}" for i in PATIENT_IDS]
 patient = st.sidebar.selectbox("환자 번호", patients, format_func=lambda p: p.replace("patient", ""))
 view = st.sidebar.radio("단면", ["4CH", "2CH"], horizontal=True)
@@ -345,19 +267,16 @@ gt_alpha = st.sidebar.slider("정답 마스크 투명도", 0.0, 1.0, 0.45, 0.05)
 pred_alpha = st.sidebar.slider("예측 마스크 투명도", 0.0, 1.0, 0.45, 0.05)
 
 # ───────────────────────── 본문 ─────────────────────────
-if choice != ALL:
-    spec, meta, reason = opened[0]
-    st.title("LV Segmentation Demo")
-    if meta is None:
-        st.error(f"{choice} 모델을 열 수 없습니다. {reason}")
-        st.stop()
-    st.caption(f"{patient} · {view} · {phase}   |   모델 {choice} "
-               f"({meta['arch']}, {meta['classes']}클래스, 입력 {meta['size']}, epoch {meta['epoch']}, split={meta['split']})")
+st.title("LV Segmentation Demo")
+meta, reason = open_model(MODEL)
+if meta is None:
+    st.error(f"{MODEL['name']} 모델을 열 수 없습니다. {reason}")
+    st.stop()
+st.caption(f"{patient} · {view} · {phase}   |   모델 {MODEL['name']} "
+           f"({meta['arch']}, {meta['classes']}클래스, 입력 {meta['size']}, epoch {meta['epoch']}, split={meta['split']})")
 
-trained = [spec["name"] for spec, meta, _ in opened
-           if meta and patient in training_patients(meta["split"])]
-if trained:
-    st.warning(f"이 환자는 학습에 사용되었습니다 ({', '.join(trained)}). 점수가 실제보다 높게 나올 수 있습니다.")
+if patient in training_patients(meta["split"]):
+    st.warning("이 환자는 학습에 사용되었습니다. 점수가 실제보다 높게 나올 수 있습니다.")
 
 try:
     frame, (sx, sy) = read_nifti(frame_path(patient, view, phase))
@@ -374,12 +293,6 @@ img_gt = paint(gt_labels, gt_alpha)
 info = DATA / "database_nifti" / patient / f"Info_{view}.cfg"
 quality = read_info(info, "ImageQuality")
 
-if choice == ALL:
-    official = read_info(info, "EF")
-    show_comparison(opened, img_gt, patient, view, phase, quality,
-                    float(official) if official else None)
-    st.stop()
-
 pred = predict_frame(meta["source"], patient, view, phase)
 badge_color = QUALITY_COLOR.get((quality or "").lower(), "gray")
 st.markdown(f":{badge_color}-badge[화질 {quality or '정보 없음'}]")
@@ -389,8 +302,8 @@ show_image(c1, img_original, "원본")
 show_image(c2, img_gt, "원본 + 정답 마스크")
 show_image(c3, draw_prediction(pred), "원본 + 예측 마스크")
 st.markdown(legend(), unsafe_allow_html=True)
-if lv_only_note(opened):
-    st.caption(lv_only_note(opened))
+if meta["classes"] < 4:
+    st.caption("이 모델은 좌심실만 학습했습니다.")
 
 # 구조별 정확도 (이 영상 한 장 기준)
 st.subheader("구조별 정확도")
@@ -422,3 +335,5 @@ else:
     st.table({"": ["EDV (mL)", "ESV (mL)"],
               "정답": [f"{ef['gt']['edv']:.1f}", f"{ef['gt']['esv']:.1f}"],
               "예측": [f"{ef['pred']['edv']:.1f}", f"{ef['pred']['esv']:.1f}"]})
+
+st.caption("교육용 프로젝트이며 의료 진단에 사용할 수 없습니다.")
