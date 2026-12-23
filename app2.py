@@ -52,9 +52,10 @@ DEVICE = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 SIZE = 256  # datasets.py와 같은 입력 크기
 VIEW_SIZE = (640, 528)  # 화면에 보여 줄 사진 크기 (가로, 세로), 모든 환자 공통
 
-# (라벨 번호, 이름, 색)
+# (라벨 번호, 이름, 정답 색)
 LABELS = [(1, "좌심실", (27, 220, 190)), (2, "심근", (255, 170, 60)), (3, "좌심방", (235, 105, 180))]
-GT_LINE = (255, 255, 255)    # 예측 위에 겹치는 정답 윤곽선: 흰색
+# 예측 색: 정답과 겹친 곳, 한쪽만 칠해진 곳이 서로 다른 색으로 보이게 고른 색
+PRED_COLORS = {1: (240, 40, 40), 2: (60, 100, 255), 3: (150, 235, 50)}
 
 st.set_page_config(page_title="LV Segmentation Demo", layout="wide")
 
@@ -186,23 +187,6 @@ def fill(rgb, mask, color, alpha):
     return out.astype(np.uint8)
 
 
-def outline(rgb, labels, values, color, r):
-    """values에 있는 구조의 경계(두께 r픽셀)를 그린다. 맞닿은 경계는 번호가 큰 쪽에만 그려 두 겹이 되지 않게 한다.
-    경계의 위치는 항상 전체 라벨로 정하므로, 다른 구조를 켜고 꺼도 선이 움직이지 않는다."""
-    h, w = labels.shape
-    padded = np.pad(labels, r)
-    chosen = np.isin(padded, values)
-    lowest = labels.copy()                 # 주변 r픽셀 안에서 가장 작은 라벨 번호
-    near = np.zeros((h, w), bool)          # 주변 r픽셀 안에 고른 구조가 있는지
-    for dy in range(2 * r + 1):
-        for dx in range(2 * r + 1):
-            lowest = np.minimum(lowest, padded[dy:dy + h, dx:dx + w])
-            near |= chosen[dy:dy + h, dx:dx + w]
-    out = rgb.copy()
-    out[(labels > lowest) & near] = color
-    return out
-
-
 def dice_iou(gt, pred):
     inter = float((gt & pred).sum())
     total = float(gt.sum() + pred.sum())
@@ -275,29 +259,30 @@ def data_uri(rgb):
     return "data:image/jpeg;base64," + base64.b64encode(buffer.getvalue()).decode()
 
 
-def paint(labels):
-    """체크한 구조만 라벨 색으로 칠한다."""
+def draw_truth():
+    """원본 위에 체크한 구조의 정답을 칠한다."""
     image = base
     for value, _, color in shown:
-        image = fill(image, labels == value, color, alpha)
+        image = fill(image, gt_labels == value, color, gt_alpha)
     return image
 
 
 def draw_prediction(pred):
-    """예측(채움) → 정답(윤곽선) → 예측 좌심실의 장축(체크했을 때) 순서로 겹쳐 그린다.
-    색은 모델이 예측한 구조만 칠한다. 4클래스 모델이면 심근과 좌심방도 칠해진다."""
-    values = [value for value, _, _ in shown]
-    image = outline(paint(pred), gt_labels, values, GT_LINE, r + 1)
-    return draw_axis(image, pred == 1, (sx, sy), r, alpha) if show_axis else image
+    """정답 → 예측 → 예측 좌심실의 장축(체크했을 때) 순서로 겹쳐 그린다.
+    예측은 모델이 학습한 구조만 칠해진다. 4클래스 모델이면 심근과 좌심방도 칠해진다."""
+    image = draw_truth()
+    for value, _, _ in shown:
+        image = fill(image, pred == value, PRED_COLORS[value], pred_alpha)
+    return draw_axis(image, pred == 1, (sx, sy), r, pred_alpha) if show_axis else image
 
 
 def legend():
-    chip = "<i style='display:inline-block;width:12px;height:12px;border-radius:3px;margin:0 6px 0 14px;{}'></i>{}"
-    items = [chip.format(f"background:rgb{color}", name) for _, name, color in shown]
-    if shown:
-        items.append(chip.format("border:2px solid #888;background:#fff", "정답 윤곽"))
+    chip = "<i style='display:inline-block;width:12px;height:12px;border-radius:3px;margin:0 6px 0 14px;background:rgb{}'></i>{}"
+    classes = max((meta["classes"] for _, meta, _ in opened if meta), default=0)
+    items = [chip.format(color, f"정답 {name}") for _, name, color in shown]
+    items += [chip.format(PRED_COLORS[value], f"예측 {name}") for value, name, _ in shown if value < classes]
     if show_axis:
-        items.append(chip.format("background:#ffe100", "예측 장축"))
+        items.append(chip.format((255, 225, 0), "예측 장축"))
     return "".join(items)
 
 
@@ -325,7 +310,7 @@ def show_comparison(opened, img_gt, patient, view, phase, quality, official):
             value = f"{ef['ef']:.1f}% | {ef_badge(ef['ef'])}" if ef else "— | —"
             gap = f"{ef['ef'] - truth['ef']:+.1f}%p" if ef and truth else "—"
             score, line = scores[0], f"{' | '.join(scores)} | {value} | {gap}"
-            body = f"<img alt='{name} 예측과 정답 윤곽' src='{data_uri(draw_prediction(pred))}'>"
+            body = f"<img alt='{name} 정답 위에 겹친 예측' src='{data_uri(draw_prediction(pred))}'>"
         cells += f"<div><div class='lv-cap'><b>{name}</b><span>Dice {score}</span></div>{body}</div>"
         rows += f"| {name} | {line} |\n"
 
@@ -362,7 +347,8 @@ phase = st.sidebar.radio("시점", ["ED", "ES"], horizontal=True)
 st.sidebar.markdown("표시할 구조")
 shown = [label for label in LABELS if st.sidebar.checkbox(label[1], value=True)]
 show_axis = st.sidebar.checkbox("예측 장축 표시", value=True)
-alpha = st.sidebar.slider("마스크 투명도", 0.1, 0.9, 0.45, 0.05)
+gt_alpha = st.sidebar.slider("정답 마스크 투명도", 0.0, 1.0, 0.45, 0.05)
+pred_alpha = st.sidebar.slider("예측 마스크 투명도", 0.0, 1.0, 0.45, 0.05)
 
 # ───────────────────────── 본문 ─────────────────────────
 if choice != ALL:
@@ -390,7 +376,7 @@ gt_labels = gt_frame.astype(int)
 base = to_rgb(frame)
 r = max(2, min(frame.shape) // 200)
 img_original = base
-img_gt = paint(gt_labels)
+img_gt = draw_truth()
 info = DATA / "database_nifti" / patient / f"Info_{view}.cfg"
 quality = read_info(info, "ImageQuality")
 
