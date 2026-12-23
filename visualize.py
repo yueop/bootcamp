@@ -46,13 +46,13 @@ def plot_curves(rows, best):
 
 @torch.inference_mode()
 def plot_patient(dataset, patient, checkpoint):
-    model = build_model(pretrained=False)
+    model = build_model(pretrained=False, arch=checkpoint.get("arch", "unet"), classes=checkpoint.get("classes", 2))
     model.load_state_dict(checkpoint["state_dict"])
     model.eval()
     keys = [(patient, view, phase) for view in ("2CH", "4CH") for phase in ("ED", "ES")]
     pairs = [dataset[dataset.samples.index(key)] for key in keys]
     images, masks = map(torch.stack, zip(*pairs))
-    predictions = model(images).argmax(1).bool().numpy()
+    predictions = (model(images).argmax(1) == 1).numpy()
     fig, axes = plt.subplots(2, 4, figsize=(13, 7.8), facecolor="#101826")
     fig.subplots_adjust(left=.065, right=.985, top=.84, bottom=.115, wspace=.055, hspace=.18)
     fig.suptitle(f"CAMUS   /   {patient}     |     Validation     |     Epoch {checkpoint['epoch']}",
@@ -100,7 +100,8 @@ def main():
     ckpt = torch.load(run / "best.pth", map_location="cpu", weights_only=True, mmap=True)
     if ckpt.get("split") not in ("team", "official"):
         parser.error("Missing split metadata. Choose a checkpoint with a known validation split.")
-    dataset = CamusDataset(args.data, "validation", partition=ckpt["split"])
+    dataset = CamusDataset(args.data, "validation", partition=ckpt["split"], clahe=ckpt.get("clahe", False),
+                           image_size=ckpt.get("image_size", 256), mask_mode=ckpt.get("mask_mode", "nearest"))
     patient = dataset.patients[0] if args.patient is None else f"patient{args.patient:04d}"
     if patient not in dataset.patients:
         parser.error(f"{patient} is outside the {ckpt['split']} validation set.")

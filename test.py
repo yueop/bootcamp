@@ -29,13 +29,15 @@ def main():
         parser.error("Specify --split team or --split official for this older checkpoint")
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    model = build_model(pretrained=False)
+    model = build_model(pretrained=False, arch=checkpoint.get("arch", "unet"), classes=checkpoint.get("classes", 2))
     model.load_state_dict(checkpoint["state_dict"])
     model.to(device)
-    dataset = CamusDataset(args.data, "testing", partition=split)
+    dataset = CamusDataset(args.data, "testing", partition=split, clahe=checkpoint.get("clahe", False),
+                           classes=checkpoint.get("classes", 2), image_size=checkpoint.get("image_size", 256),
+                           mask_mode=checkpoint.get("mask_mode", "nearest"))
     loader = DataLoader(dataset, batch_size=args.batch_size, shuffle=False)
     scores = run_epoch(model, loader, device, phase="test")
-    print(f"Test split={split} patients={len(dataset)} epoch={checkpoint['epoch']}")
+    print(f"Test split={split} patients={len(dataset.patients)} frames={len(dataset)} epoch={checkpoint['epoch']}")
     for name, value in scores.items():
         print(f"{name}: {value:.6f}")
 

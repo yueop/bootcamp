@@ -77,7 +77,7 @@ def match_model(state, arch, classes):
     """가중치의 이름과 크기가 모두 맞는 (모델, 구조 이름)을 찾는다. 없으면 (None, None)."""
     if arch:                               # train.py가 적어 둔 구조는 models.py로 먼저 만든다
         try:
-            model = build_model(arch, pretrained=False)
+            model = build_model(arch=arch, classes=classes, pretrained=False)
             model.load_state_dict(state)
             return model, arch
         except Exception:

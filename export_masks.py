@@ -7,7 +7,7 @@ import SimpleITK as sitk
 import torch
 import torch.nn.functional as F
 
-from datasets import CamusDataset
+from datasets import CamusDataset, apply_clahe
 from models import build_model, cfg
 
 ROOT = Path(__file__).resolve().parent
@@ -25,7 +25,7 @@ def main():
     patient = f"patient{args.patient:04d}"
     if patient not in dataset.patients:
         parser.error(f"{patient} is outside the checkpoint validation split")
-    model = build_model(pretrained=False)
+    model = build_model(pretrained=False, arch=checkpoint.get("arch", "unet"), classes=checkpoint.get("classes", 2))
     model.load_state_dict(checkpoint["state_dict"])
     model.eval()
     result = dict(patient=patient, epoch=checkpoint["epoch"], run=args.run.name)
@@ -39,9 +39,11 @@ def main():
             width, height = source.GetSize()[:2]
             # Match the image preprocessing in datasets.py, without loading labels.
             image = torch.from_numpy(sitk.GetArrayFromImage(source)).float().reshape(1, 1, height, width)
-            image = F.interpolate(image, (256, 256), mode="bilinear", align_corners=False, antialias=True)
+            image = F.interpolate(image, (checkpoint.get("image_size", 256),) * 2, mode="bilinear", align_corners=False, antialias=True)
             image = (image - image.min()) / (image.max() - image.min()).clamp_min(1e-8)
-            mask = model(image).argmax(1, keepdim=True).float()
+            if checkpoint.get("clahe", False):
+                image = apply_clahe(image[0])[None]
+            mask = (model(image).argmax(1, keepdim=True) == 1).float()
             # Restore the original grid before attaching the original pixel spacing.
             native = F.interpolate(mask, (height, width), mode="nearest-exact")[0, 0]
             result[key] = native.byte().numpy()

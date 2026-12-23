@@ -27,6 +27,12 @@ def training_loaders(root, split, batch_size):
 
 
 def segmentation_loss(logits, target):
+    if logits.size(1) == 4:
+        probs = logits.softmax(1)[:, 1:]
+        truth = (target[:, None] == torch.arange(1, 4, device=target.device)[None, :, None, None])
+        intersection = (probs * truth).sum((2, 3))
+        total = probs.sum((2, 3)) + truth.sum((2, 3))
+        return F.cross_entropy(logits, target) + 1 - ((2*intersection+1e-6)/(total+1e-6)).mean()
     # Cross-entropy takes raw logits. Soft Dice uses LV probabilities.
     probability = logits.softmax(dim=1)[:, 1]
     intersection = (probability * target).sum(dim=(1, 2))
@@ -37,6 +43,15 @@ def segmentation_loss(logits, target):
 
 @torch.no_grad()
 def batch_scores(logits, target):
+    if logits.size(1) == 4:
+        pred = logits.argmax(1)
+        ids = torch.arange(1, 4, device=target.device)[None, :, None, None]
+        a, b = pred[:, None] == ids, target[:, None] == ids
+        inter = (a & b).sum((2, 3))
+        union = (a | b).sum((2, 3))
+        dice = (2*inter+1e-6)/(union+inter+1e-6)
+        iou = (inter+1e-6)/(union+1e-6)
+        return dice.mean(1).sum(), iou.mean(1).sum(), (pred == target).float().mean((1,2)).sum()
     prediction = logits.argmax(dim=1) == 1
     truth = target == 1
     intersection = (prediction & truth).sum(dim=(1, 2))
@@ -47,7 +62,7 @@ def batch_scores(logits, target):
     return dice.sum(), iou.sum(), accuracy.sum()
 
 
-def run_epoch(model, loader, device, optimizer=None, *, phase=None):
+def run_epoch(model, loader, device, optimizer=None, *, phase=None, loss_fn=segmentation_loss):
     training = optimizer is not None
     model.train(training)
     totals = torch.zeros(4, device=device)
@@ -57,17 +72,17 @@ def run_epoch(model, loader, device, optimizer=None, *, phase=None):
             images = images.to(device)
             if masks.ndim == 4:
                 masks = masks.squeeze(1)
-            masks = (masks.to(device) == 1).long()
+            masks = masks.to(device, dtype=torch.long)
             if training:
                 optimizer.zero_grad(set_to_none=True)
             logits = model(images)
-            loss = segmentation_loss(logits, masks)
+            loss = loss_fn(logits, masks)
             if training:
                 loss.backward()
                 optimizer.step()
 
             # Sum per-image scores so the final partial batch has the right weight.
-            scores = batch_scores(logits, masks)
+            scores = batch_scores(logits[0] if isinstance(logits, tuple) else logits, masks)
             count += images.size(0)
             totals += torch.stack((loss.detach() * images.size(0), *scores))
 
@@ -78,10 +93,12 @@ def run_epoch(model, loader, device, optimizer=None, *, phase=None):
     return dict(zip(("loss", "dice", "iou", "accuracy"), (totals / count).tolist()))
 
 
-def fit(model, train_loader, val_loader, device, output, epochs=30, patience=7, lr=1e-3, *, split=None):
+def fit(model, train_loader, val_loader, device, output, epochs=30, patience=7, lr=1e-3, *, split=None,
+        arch="unet", optimizer_name="adam", weight_decay=0., train_loss_fn=segmentation_loss):
     output.mkdir(parents=True, exist_ok=False)
     model.to(device)
-    optimizer = torch.optim.Adam(model.parameters(), lr=lr)
+    optimizer_cls = {"adam": torch.optim.Adam, "adamw": torch.optim.AdamW}[optimizer_name]
+    optimizer = optimizer_cls(model.parameters(), lr=lr, weight_decay=weight_decay)
     scheduler = torch.optim.lr_scheduler.ReduceLROnPlateau(optimizer, patience=3, factor=0.5)
     best_loss = float("inf")
     stale_epochs = 0
@@ -89,7 +106,7 @@ def fit(model, train_loader, val_loader, device, output, epochs=30, patience=7, 
 
     for epoch in range(1, epochs + 1):
         row = {"epoch": epoch, "lr": optimizer.param_groups[0]["lr"]}
-        train = run_epoch(model, train_loader, device, optimizer)
+        train = run_epoch(model, train_loader, device, optimizer, loss_fn=train_loss_fn)
         val = run_epoch(model, val_loader, device)
         scheduler.step(val["loss"])
         for phase, metrics in (("train", train), ("val", val)):
@@ -112,6 +129,14 @@ def fit(model, train_loader, val_loader, device, output, epochs=30, patience=7, 
             stale_epochs += 1
 
         checkpoint = {
+            "image_size": getattr(train_loader.dataset, "size", (256,256))[0],
+            "mask_mode": getattr(train_loader.dataset, "mask_mode", "nearest"),
+            "seed": getattr(train_loader.dataset, "seed", None),
+            "experiment": getattr(train_loader.dataset, "experiment", None),
+            "classes": getattr(train_loader.dataset, "classes", 2),
+            "clahe": getattr(train_loader.dataset, "clahe", False),
+            "skip_poor_blur": getattr(train_loader.dataset, "skip_poor_blur", False),
+            "arch": arch, "optimizer_name": optimizer_name, "weight_decay": weight_decay,
             "split": split or getattr(train_loader.dataset, "partition", None),
             "augment": getattr(train_loader.dataset, "augment", None),
             **row, "best_loss": best_loss, "state_dict": model.state_dict(),

@@ -7,11 +7,21 @@ from pathlib import Path
 cfg = yaml.safe_load(Path(__file__).with_name("config.yaml").read_text(encoding="UTF-8"))
 
 
-def build_model(*, pretrained=True):
-    if cfg["classes"] != 2:
-        raise ValueError("LV segmentation requires two classes: background and LV")
-    return smp.Unet(cfg["encoder"], encoder_weights=cfg.get("encoder_weights") if pretrained else None,
-                    in_channels=1, classes=cfg["classes"])
+ARCHS = {"unet": smp.Unet, "unetpp": smp.UnetPlusPlus, "deeplabv3plus": smp.DeepLabV3Plus,
+         "fpn": smp.FPN, "linknet": smp.Linknet}
+
+
+def build_model(*, pretrained=True, arch="unet", classes=None):
+    classes = cfg["classes"] if classes is None else classes
+    if classes not in (2, 4):
+        raise ValueError("Expected 2 or 4 output classes")
+    if arch in ("C0", "C1", "C2", "C3", "C4", "C5", "C7"):
+        if classes != 4:
+            raise ValueError("CAMUS C models require four classes")
+        from repro.architectures import build
+        return build(arch, pretrained)
+    return ARCHS[arch](cfg["encoder"], encoder_weights=cfg.get("encoder_weights") if pretrained else None,
+                    in_channels=1, classes=classes)
 
 
 class Unet(nn.Module):
