@@ -275,11 +275,11 @@ def paint(labels):
 
 
 def draw_prediction(pred, classes):
-    """예측(채움) → 정답(윤곽선) → 예측 좌심실의 장축(체크했을 때) 순서로 겹쳐 그린다."""
-    image = paint(pred)
+    """예측(채움) → 정답(윤곽선) → 예측 좌심실의 장축(체크했을 때) 순서로 겹쳐 그린다.
+    모델이 예측하지 않는 구조(2클래스 모델의 심근, 좌심방)는 정답으로 채운다."""
+    image = paint(np.where((pred == 0) & (gt_labels >= classes), gt_labels, pred))
     for value, _, _ in shown:
-        if value < classes:                # 모델이 배우지 않은 구조의 정답은 겹치지 않는다
-            image = outline(image, gt_labels == value, GT_LINE, r)
+        image = outline(image, gt_labels == value, GT_LINE, r)
     return draw_axis(image, pred == 1, (sx, sy), r, alpha) if show_axis else image
 
 
@@ -296,7 +296,7 @@ def legend():
 def lv_only_note(opened):
     """좌심실만 학습한 모델이 있으면 알려 준다."""
     names = [spec["name"] for spec, meta, _ in opened if meta and meta["classes"] < 4]
-    return f" (좌심실만 예측하는 모델: {', '.join(names)})" if names else ""
+    return f" ({', '.join(names)}: 심근, 좌심방은 정답 표시)" if names else ""
 
 
 def show_comparison(opened, img_gt, patient, view, phase, quality, official):
@@ -353,8 +353,8 @@ view = st.sidebar.radio("단면", ["4CH", "2CH"], horizontal=True)
 phase = st.sidebar.radio("시점", ["ED", "ES"], horizontal=True)
 st.sidebar.markdown("표시할 구조")
 shown = [label for label in LABELS if st.sidebar.checkbox(label[1], value=True)]
-alpha = st.sidebar.slider("마스크 투명도", 0.1, 0.9, 0.45, 0.05)
 show_axis = st.sidebar.checkbox("예측 장축 표시", value=True)
+alpha = st.sidebar.slider("마스크 투명도", 0.1, 0.9, 0.45, 0.05)
 
 # ───────────────────────── 본문 ─────────────────────────
 if choice != ALL:
