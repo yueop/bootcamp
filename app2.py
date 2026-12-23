@@ -279,11 +279,11 @@ def paint(labels):
     return image
 
 
-def draw_prediction(pred, classes):
+def draw_prediction(pred):
     """예측(채움) → 정답(윤곽선) → 예측 좌심실의 장축(체크했을 때) 순서로 겹쳐 그린다.
-    모델이 배운 구조만 그린다. 4클래스 모델이면 심근과 좌심방 예측도 나온다."""
-    learned = [value for value, _, _ in shown if value < classes]
-    image = outline(paint(pred), np.where(np.isin(gt_labels, learned), gt_labels, 0), GT_LINE, r)
+    색은 모델이 예측한 구조만 칠한다. 4클래스 모델이면 심근과 좌심방도 칠해진다."""
+    values = [value for value, _, _ in shown]
+    image = outline(paint(pred), np.where(np.isin(gt_labels, values), gt_labels, 0), GT_LINE, r)
     return draw_axis(image, pred == 1, (sx, sy), r, alpha) if show_axis else image
 
 
@@ -321,7 +321,7 @@ def show_comparison(opened, img_gt, patient, view, phase, quality, official):
             value = f"{ef['ef']:.1f}% | {ef_badge(ef['ef'])}" if ef else "— | —"
             gap = f"{ef['ef'] - truth['ef']:+.1f}%p" if ef and truth else "—"
             score, line = scores[0], f"{' | '.join(scores)} | {value} | {gap}"
-            body = f"<img alt='{name} 예측과 정답 윤곽' src='{data_uri(draw_prediction(pred, meta['classes']))}'>"
+            body = f"<img alt='{name} 예측과 정답 윤곽' src='{data_uri(draw_prediction(pred))}'>"
         cells += f"<div><div class='lv-cap'><b>{name}</b><span>Dice {score}</span></div>{body}</div>"
         rows += f"| {name} | {line} |\n"
 
@@ -403,7 +403,7 @@ st.markdown(f":{badge_color}-badge[화질 {quality or '정보 없음'}]")
 c1, c2, c3 = st.columns(3)
 show_image(c1, img_original, "원본")
 show_image(c2, img_gt, "원본 + 정답 마스크")
-show_image(c3, draw_prediction(pred, meta["classes"]), "원본 + 정답 + 예측 마스크")
+show_image(c3, draw_prediction(pred), "원본 + 정답 + 예측 마스크")
 st.markdown(legend(), unsafe_allow_html=True)
 if lv_only_note(opened):
     st.caption(lv_only_note(opened))
