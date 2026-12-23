@@ -24,7 +24,9 @@ import torch
 import torch.nn.functional as F
 from PIL import Image, ImageOps
 
+from axis_mask import draw_axis            # 장축 그리기는 axis_mask.py에서 고친다
 from models import build_model, cfg
+from simpson import biplane_ef             # 박출률 계산은 simpson.py에서 고친다
 
 # ───────────────────────── 여기만 수정하세요 ─────────────────────────
 # [1] 모델: path는 저장소 폴더 기준 경로 또는 절대 경로. 비워 두면 '예측 결과 자리'로 표시된다.
@@ -216,40 +218,9 @@ def show_image(col, image, caption):
         col.image(image, caption=caption, use_container_width=True)
 
 
-N = 20              # Simpson 디스크의 개수
-
-
-def discs(mask, spacing):
-    if not mask.any():
-        raise ValueError("빈 마스크")
-    sx, sy = spacing
-    pts = np.argwhere(mask) * [sy, sx]
-    pts = pts - pts.mean(axis=0)
-    axis = np.linalg.eigh(np.cov(pts.T))[1][:, -1]
-    if axis[0] < 0:
-        axis = -axis
-    t = pts @ axis
-    length = np.ptp(t)
-    layer = np.minimum(((t - t.min()) / length * N).astype(int), N - 1)
-    area = np.bincount(layer, minlength=N) * sx * sy
-    return area / (length / N), length
-
-
-def volume(mask4, sp4, mask2, sp2):
-    a, l4 = discs(mask4, sp4)
-    b, l2 = discs(mask2, sp2)
-    return np.pi / 4 * (a * b).sum() * max(l4, l2) / N / 1000
-
-
-def biplane(load):
-    """load(view, phase) → (좌심실 마스크, 픽셀 간격)으로 EDV, ESV, EF를 구한다."""
-    edv, esv = (volume(*load("4CH", phase), *load("2CH", phase)) for phase in ("ED", "ES"))
-    return {"edv": edv, "esv": esv, "ef": (edv - esv) / edv * 100}
-
-
 def compute_ef(patient, source=None):
-    """박출률 (Biplane Simpson, 보정 전). source가 없으면 정답 마스크, 있으면 그 모델의 예측으로 구한다.
-    마스크가 비었거나 파일이 없으면 None."""
+    """simpson.py로 구한 박출률. source가 없으면 정답 마스크, 있으면 그 모델의 예측으로 구한다.
+    영상 파일이 없거나 마스크가 비었으면 None."""
     def load(view, phase):
         if source:
             return (predict_frame(source, patient, view, phase),
@@ -258,7 +229,7 @@ def compute_ef(patient, source=None):
         return labels == 1, spacing
 
     try:
-        return biplane(load)
+        return biplane_ef(load)
     except (ValueError, RuntimeError):     # 빈 마스크, 읽을 수 없는 파일
         return None
 
@@ -284,7 +255,13 @@ def data_uri(rgb):
     return "data:image/jpeg;base64," + base64.b64encode(buffer.getvalue()).decode()
 
 
-def show_comparison(opened, base, gt, img_gt, r, patient, view, phase, alpha, quality, official):
+def draw_prediction(pred):
+    """예측(채움) → 정답(윤곽선) → 예측 마스크의 장축(체크했을 때) 순서로 겹쳐 그린다."""
+    image = outline(fill(base, pred, PRED_COLOR, alpha), gt, GT_COLOR, r)
+    return draw_axis(image, pred, (sx, sy), r) if show_axis else image
+
+
+def show_comparison(opened, base, gt, img_gt, patient, view, phase, quality, official):
     """위: 모델별 예측을 이어 붙인 한 줄, 아래: 원본, 정답, 비교 표."""
     w, h = VIEW_SIZE
     truth = compute_ef(patient)
@@ -302,15 +279,15 @@ def show_comparison(opened, base, gt, img_gt, r, patient, view, phase, alpha, qu
             value = f"{ef['ef']:.1f}%" if ef else "—"
             gap = f"{ef['ef'] - truth['ef']:+.1f}%p" if ef and truth else "—"
             score, line = f"{dice:.3f}", f"{dice:.3f} | {iou:.3f} | {value} | {gap}"
-            overlay = outline(fill(base, pred, PRED_COLOR, alpha), gt, GT_COLOR, r)
-            body = f"<img alt='{name} 예측과 정답 윤곽' src='{data_uri(overlay)}'>"
+            body = f"<img alt='{name} 예측과 정답 윤곽' src='{data_uri(draw_prediction(pred))}'>"
         cells += f"<div><div class='lv-cap'><b>{name}</b><span>Dice {score}</span></div>{body}</div>"
         rows += f"| {name} | {line} |\n"
 
     st.markdown(STYLE + "<div class='lv-head'><b>LV Segmentation Demo</b>"
                 f"<span>{patient} · {view} · {phase} | {ALL} | 화질 {html.escape(quality or '정보 없음')}</span>"
                 "<span class='legend'><i style='background:#ff4646'></i>예측"
-                "<i style='border:3px solid #28dc5a'></i>정답 윤곽</span></div>"
+                "<i style='border:3px solid #28dc5a'></i>정답 윤곽"
+                + ("<i style='background:#ffe100'></i>예측 장축" if show_axis else "") + "</span></div>"
                 f"<div class='lv-strip'>{cells}</div>", unsafe_allow_html=True)
 
     c1, c2, c3 = st.columns([1, 1, 1.5])
@@ -321,7 +298,7 @@ def show_comparison(opened, base, gt, img_gt, r, patient, view, phase, alpha, qu
                 f"|:--|--:|--:|--:|--:|\n{rows}")
     c3.caption("정답과 차이 = 모델 마스크로 구한 박출률 − 정답 마스크로 구한 박출률. 0에 가까울수록 정확합니다."
                + ("" if official is None else f" (참고: CAMUS 공식 박출률 {official:.0f}%)"))
-    st.caption("Dice와 IoU는 지금 보는 영상 한 장 기준, 박출률은 2CH·4CH의 ED·ES 네 장으로 구한 보정 전 값입니다. "
+    st.caption("Dice와 IoU는 지금 보는 영상 한 장 기준, 박출률은 2CH·4CH의 ED·ES 네 장으로 구합니다. "
                "교육용 프로젝트이며 의료 진단에 사용할 수 없습니다.")
 
 
@@ -339,6 +316,7 @@ patient = st.sidebar.selectbox("환자 번호", patients, format_func=lambda p: 
 view = st.sidebar.radio("단면", ["4CH", "2CH"], horizontal=True)
 phase = st.sidebar.radio("시점", ["ED", "ES"], horizontal=True)
 alpha = st.sidebar.slider("마스크 투명도", 0.1, 0.9, 0.45, 0.05)
+show_axis = st.sidebar.checkbox("예측 장축 표시", value=True)
 
 # ───────────────────────── 본문 ─────────────────────────
 if choice != ALL:
@@ -372,20 +350,20 @@ quality = read_info(info, "ImageQuality")
 
 if choice == ALL:
     official = read_info(info, "EF")
-    show_comparison(opened, base, gt, img_gt, r, patient, view, phase, alpha, quality,
+    show_comparison(opened, base, gt, img_gt, patient, view, phase, quality,
                     float(official) if official else None)
     st.stop()
 
 pred = predict_frame(meta["source"], patient, view, phase)
-img_both = outline(fill(base, pred, PRED_COLOR, alpha), gt, GT_COLOR, r)
 badge_color = QUALITY_COLOR.get((quality or "").lower(), "gray")
 st.markdown(f":{badge_color}-badge[화질 {quality or '정보 없음'}]")
 
 c1, c2, c3 = st.columns(3)
 show_image(c1, img_original, "원본")
 show_image(c2, img_gt, "원본 + 정답 마스크")
-show_image(c3, img_both, "원본 + 정답 + 예측 마스크")
-st.markdown("🟩 **정답(GT)** 윤곽선 · 채움  &nbsp;&nbsp; 🟥 **예측** 채움")
+show_image(c3, draw_prediction(pred), "원본 + 정답 + 예측 마스크")
+st.markdown("🟩 **정답(GT)** 윤곽선 · 채움  &nbsp;&nbsp; 🟥 **예측** 채움"
+            + ("  &nbsp;&nbsp; 🟨 **예측 장축**" if show_axis else ""))
 
 # 정확도 (이 영상 한 장 기준)
 dice, iou = dice_iou(gt, pred)
@@ -398,7 +376,7 @@ m2.metric("IoU", f"{iou:.3f}")
 m3.metric("좌심실 면적 (정답)", f"{area_gt:.1f} cm²")
 m4.metric("좌심실 면적 (예측)", f"{area_pred:.1f} cm²")
 
-# 박출률 (Biplane Simpson, 보정 전)
+# 박출률 (계산은 simpson.py)
 st.subheader("박출률 (EF)")
 ef = {"gt": compute_ef(patient), "pred": compute_ef(patient, meta["source"])}
 e1, e2, e3 = st.columns(3)
