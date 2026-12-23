@@ -7,13 +7,12 @@ AXIS_COLOR = (255, 225, 0)   # 장축: 노랑
 
 
 def axis_mask(mask, spacing, r=2):
-    """장축이 지나가는 픽셀만 True인 마스크 (선 두께 약 2r픽셀)"""
+    """장축이 지나가는 픽셀만 True인 마스크 (선 두께 약 2r픽셀). 마스크 밖으로는 나가지 않는다."""
     sx, sy = spacing
-    center, axis, t = long_axis(mask, spacing)
+    center, axis, _ = long_axis(mask, spacing)
     pts = np.moveaxis(np.indices(mask.shape), 0, -1) * [sy, sx] - center
-    along = pts @ axis                                     # 장축 방향 위치
     across = np.abs(pts @ np.array([-axis[1], axis[0]]))   # 장축에서 떨어진 거리
-    return (along >= t.min()) & (along <= t.max()) & (across <= r * min(sx, sy))
+    return mask & (across <= r * min(sx, sy))
 
 
 def draw_axis(image, mask, spacing, r=2, alpha=1.0):
@@ -32,4 +31,8 @@ if __name__ == "__main__":
     m[20:81, 30:51] = True
     ys, xs = np.nonzero(axis_mask(m, (0.3, 0.3)))
     assert (ys.min(), ys.max(), xs.min(), xs.max()) == (20, 80, 38, 42)
+    # 확인: 아래쪽 경계가 비스듬해도 선이 마스크 밖으로 나가지 않아야 한다
+    m[60:81] &= np.arange(80) < 110 - np.arange(60, 81)[:, None]
+    line = axis_mask(m, (0.3, 0.3))
+    assert line.any() and not (line & ~m).any()
     print("확인 완료")
