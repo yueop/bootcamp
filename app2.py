@@ -186,17 +186,16 @@ def fill(rgb, mask, color, alpha):
     return out.astype(np.uint8)
 
 
-def outline(rgb, mask, color, r):
-    """마스크 가장자리(두께 r픽셀)만 색으로 그린다."""
-    m = mask.astype(bool)
-    h, w = m.shape
-    padded = np.pad(m, r, constant_values=False)
-    eroded = np.ones_like(m)
+def outline(rgb, labels, color, r):
+    """구조의 경계(두께 r픽셀)를 그린다. 맞닿은 경계는 번호가 큰 쪽에만 그려 두 겹이 되지 않게 한다."""
+    h, w = labels.shape
+    padded = np.pad(labels, r)
+    lowest = labels.copy()                 # 주변 r픽셀 안에서 가장 작은 라벨 번호
     for dy in range(2 * r + 1):
         for dx in range(2 * r + 1):
-            eroded &= padded[dy:dy + h, dx:dx + w]
+            lowest = np.minimum(lowest, padded[dy:dy + h, dx:dx + w])
     out = rgb.copy()
-    out[m & ~eroded] = color
+    out[labels > lowest] = color
     return out
 
 
@@ -207,6 +206,12 @@ def dice_iou(gt, pred):
     dice = 2 * inter / total if total > 0 else 1.0
     iou = inter / union if union > 0 else 1.0
     return dice, iou
+
+
+def label_scores(pred, classes):
+    """구조별 (Dice, IoU). 모델이 배우지 않은 구조는 None."""
+    return [dice_iou(gt_labels == value, pred == value) if value < classes else None
+            for value, _, _ in LABELS]
 
 
 def same_size(rgb):
@@ -276,10 +281,9 @@ def paint(labels):
 
 def draw_prediction(pred, classes):
     """예측(채움) → 정답(윤곽선) → 예측 좌심실의 장축(체크했을 때) 순서로 겹쳐 그린다.
-    모델이 예측하지 않는 구조(2클래스 모델의 심근, 좌심방)는 정답으로 채운다."""
-    image = paint(np.where((pred == 0) & (gt_labels >= classes), gt_labels, pred))
-    for value, _, _ in shown:
-        image = outline(image, gt_labels == value, GT_LINE, r)
+    모델이 배운 구조만 그린다. 4클래스 모델이면 심근과 좌심방 예측도 나온다."""
+    learned = [value for value, _, _ in shown if value < classes]
+    image = outline(paint(pred), np.where(np.isin(gt_labels, learned), gt_labels, 0), GT_LINE, r)
     return draw_axis(image, pred == 1, (sx, sy), r, alpha) if show_axis else image
 
 
@@ -296,7 +300,7 @@ def legend():
 def lv_only_note(opened):
     """좌심실만 학습한 모델이 있으면 알려 준다."""
     names = [spec["name"] for spec, meta, _ in opened if meta and meta["classes"] < 4]
-    return f" ({', '.join(names)}: 심근, 좌심방은 정답 표시)" if names else ""
+    return f" ({', '.join(names)}: 좌심실만 학습)" if names else ""
 
 
 def show_comparison(opened, img_gt, patient, view, phase, quality, official):
@@ -304,19 +308,19 @@ def show_comparison(opened, img_gt, patient, view, phase, quality, official):
     w, h = VIEW_SIZE
     truth = compute_ef(patient)
     cells = ""
-    rows = f"| **정답 (GT)** | — | — | {truth['ef']:.1f}% | {ef_badge(truth['ef'])} | 기준 |\n" if truth else ""
+    rows = f"| **정답 (GT)** | — | — | — | {truth['ef']:.1f}% | {ef_badge(truth['ef'])} | 기준 |\n" if truth else ""
     for spec, meta, reason in opened:
-        name, score, line = html.escape(spec["name"]), "—", "— | — | — | — | —"
+        name, score, line = html.escape(spec["name"]), "—", "— | — | — | — | — | —"
         if meta is None:
             body = (f"<div class='lv-none' style='aspect-ratio:{w}/{h}'>예측 결과 자리"
                     f"<small>{html.escape(reason)}</small></div>")
         else:
             pred = predict_frame(meta["source"], patient, view, phase)
-            dice, iou = dice_iou(gt_labels == 1, pred == 1)
+            scores = [f"{x[0]:.3f}" if x else "—" for x in label_scores(pred, meta["classes"])]
             ef = compute_ef(patient, meta["source"])
             value = f"{ef['ef']:.1f}% | {ef_badge(ef['ef'])}" if ef else "— | —"
             gap = f"{ef['ef'] - truth['ef']:+.1f}%p" if ef and truth else "—"
-            score, line = f"{dice:.3f}", f"{dice:.3f} | {iou:.3f} | {value} | {gap}"
+            score, line = scores[0], f"{' | '.join(scores)} | {value} | {gap}"
             body = f"<img alt='{name} 예측과 정답 윤곽' src='{data_uri(draw_prediction(pred, meta['classes']))}'>"
         cells += f"<div><div class='lv-cap'><b>{name}</b><span>Dice {score}</span></div>{body}</div>"
         rows += f"| {name} | {line} |\n"
@@ -326,15 +330,15 @@ def show_comparison(opened, img_gt, patient, view, phase, quality, official):
                 f"<span class='legend'>{legend()}</span></div>"
                 f"<div class='lv-strip'>{cells}</div>", unsafe_allow_html=True)
 
-    c1, c2, c3 = st.columns([1, 1, 2])
+    c1, c2, c3 = st.columns([1, 1, 2.6])
     for column, title, image in ((c1, "원본", base), (c2, "정답 (GT)", img_gt)):
         column.markdown(f"**{title}**")
         show_image(column, image, None)
-    c3.markdown(f"**모델 비교**\n\n| 모델 | Dice | IoU | 박출률 | 구간 | 정답과 차이 |\n"
-                f"|:--|--:|--:|--:|:--|--:|\n{rows}")
+    c3.markdown(f"**모델 비교** (구조별 값은 Dice)\n\n| 모델 | 좌심실 | 심근 | 좌심방 | 박출률 | 구간 | 정답과 차이 |\n"
+                f"|:--|--:|--:|--:|--:|:--|--:|\n{rows}")
     c3.caption("정답과 차이 = 모델 마스크로 구한 박출률 − 정답 마스크로 구한 박출률. 0에 가까울수록 정확합니다."
                + ("" if official is None else f" (참고: CAMUS 공식 박출률 {official:.0f}%)"))
-    st.caption("Dice와 IoU는 지금 보는 영상 한 장의 좌심실 기준, 박출률은 2CH·4CH의 ED·ES 네 장으로 구합니다. "
+    st.caption("Dice는 지금 보는 영상 한 장 기준(그림 위 값은 좌심실), 박출률은 2CH·4CH의 ED·ES 네 장으로 구합니다. "
                "교육용 프로젝트이며 의료 진단에 사용할 수 없습니다." + lv_only_note(opened))
 
 
@@ -404,17 +408,16 @@ st.markdown(legend(), unsafe_allow_html=True)
 if lv_only_note(opened):
     st.caption(lv_only_note(opened))
 
-# 정확도 (이 영상 한 장 기준)
-gt, pred = gt_labels == 1, pred == 1
-dice, iou = dice_iou(gt, pred)
-area_gt = gt.sum() * sx * sy / 100       # mm² → cm²
-area_pred = pred.sum() * sx * sy / 100
-st.subheader("정확도 (좌심실)")
-m1, m2, m3, m4 = st.columns(4)
-m1.metric("Dice", f"{dice:.3f}")
-m2.metric("IoU", f"{iou:.3f}")
-m3.metric("좌심실 면적 (정답)", f"{area_gt:.1f} cm²")
-m4.metric("좌심실 면적 (예측)", f"{area_pred:.1f} cm²")
+# 구조별 정확도 (이 영상 한 장 기준)
+st.subheader("구조별 정확도")
+cm2 = sx * sy / 100                        # 픽셀 하나의 넓이 (cm²)
+scores = label_scores(pred, meta["classes"])
+st.table({"구조": [name for _, name, _ in LABELS],
+          "Dice": [f"{x[0]:.3f}" if x else "—" for x in scores],
+          "IoU": [f"{x[1]:.3f}" if x else "—" for x in scores],
+          "면적 (정답)": [f"{(gt_labels == value).sum() * cm2:.1f} cm²" for value, _, _ in LABELS],
+          "면적 (예측)": [f"{(pred == value).sum() * cm2:.1f} cm²" if x else "—"
+                      for (value, _, _), x in zip(LABELS, scores)]})
 
 # 박출률 (계산은 simpson.py)
 st.subheader("박출률 (EF)")
