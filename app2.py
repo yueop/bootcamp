@@ -30,7 +30,8 @@ from simpson import biplane_ef             # 박출률 계산은 simpson.py에�
 
 # ───────────────────────── 여기만 수정하세요 ─────────────────────────
 # [1] 모델: path는 저장소 폴더 기준 경로 또는 절대 경로. 비워 두면 '예측 결과 자리'로 표시된다.
-#     모델 구조(U-Net, DeepLabV3+ 등)는 가중치를 보고 자동으로 찾는다.
+#     모델 구조(U-Net, DeepLabV3+ 등)와 클래스 수(2 또는 4)는 가중치를 보고 자동으로 찾는다.
+#     256이 아닌 크기로 학습한 모델은 "size": 384 처럼 입력 크기를 함께 적는다.
 MODELS = [
     {"name": "U-Net",      "path": "runs/20261222_163745_538596/best.pth"},
     {"name": "DeepLabV3+", "path": ""},
@@ -51,8 +52,9 @@ DEVICE = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 SIZE = 256  # datasets.py와 같은 입력 크기
 VIEW_SIZE = (640, 528)  # 화면에 보여 줄 사진 크기 (가로, 세로), 모든 환자 공통
 
-GT_COLOR = (40, 220, 90)     # 정답(GT): 초록
-PRED_COLOR = (255, 70, 70)   # 예측: 빨강
+# (라벨 번호, 이름, 색)
+LABELS = [(1, "좌심실", (27, 220, 190)), (2, "심근", (255, 170, 60)), (3, "좌심방", (235, 105, 180))]
+GT_LINE = (255, 255, 255)    # 예측 위에 겹치는 정답 윤곽선: 흰색
 
 st.set_page_config(page_title="LV Segmentation Demo", layout="wide")
 
@@ -72,7 +74,7 @@ ARCHITECTURES = ("unet", "deeplabv3plus", "unetplusplus", "manet", "linknet", "f
                  "deeplabv3", "pan", "upernet", "segformer", "dpt")
 
 
-def match_model(state, arch):
+def match_model(state, arch, classes):
     """가중치의 이름과 크기가 모두 맞는 (모델, 구조 이름)을 찾는다. 없으면 (None, None)."""
     if arch:                               # train.py가 적어 둔 구조는 models.py로 먼저 만든다
         try:
@@ -84,7 +86,7 @@ def match_model(state, arch):
     for name in ARCHITECTURES:
         try:
             model = smp.create_model(name, cfg["encoder"], encoder_weights=None,
-                                     in_channels=1, classes=cfg["classes"])
+                                     in_channels=1, classes=classes)
             model.load_state_dict(state)
             return model, name
         except Exception:                  # 구조가 다르면 다음 후보
@@ -93,7 +95,7 @@ def match_model(state, arch):
 
 
 @st.cache_resource(show_spinner="모델 불러오는 중...")
-def load_model(path, mtime):
+def load_model(path, mtime, size):
     """(모델, meta). 열 수 없으면 (None, 이유). mtime은 파일이 바뀌면 다시 읽기 위한 값."""
     try:
         ckpt = torch.load(path, map_location="cpu", weights_only=True)
@@ -102,12 +104,15 @@ def load_model(path, mtime):
                  for k, v in ckpt.get("state_dict", ckpt).items()}
     except Exception as e:
         return None, f"파일을 읽지 못함: {(str(e) or type(e).__name__).splitlines()[0]}"
-    model, arch = match_model(state, info.get("arch"))
+    head = state.get("segmentation_head.0.bias")           # 출력층의 크기 = 클래스 수
+    classes = cfg["classes"] if head is None else len(head)
+    model, arch = match_model(state, info.get("arch"), classes)
     if model is None:
-        return None, f"맞는 모델 구조를 찾지 못함 (인코더 {cfg['encoder']}, 클래스 {cfg['classes']}개 기준)"
+        return None, f"맞는 모델 구조를 찾지 못함 (인코더 {cfg['encoder']}, 클래스 {classes}개 기준)"
     model.to(DEVICE).eval()
     return model, {"arch": arch, "epoch": info.get("epoch", "?"), "split": info.get("split") or "official",
-                   "source": (path, mtime)}
+                   "classes": classes, "size": size or info.get("size") or info.get("image_size") or SIZE,
+                   "source": (path, mtime, size)}
 
 
 def open_model(spec):
@@ -117,7 +122,7 @@ def open_model(spec):
     path = ROOT / spec["path"]
     if not path.is_file():
         return None, f"파일 없음: {spec['path']}"
-    model, result = load_model(str(path), path.stat().st_mtime)
+    model, result = load_model(str(path), path.stat().st_mtime, spec.get("size"))
     return (None, result) if model is None else (result, None)
 
 
@@ -148,24 +153,23 @@ def read_info(cfg_path, name):
     return None
 
 @torch.no_grad()
-def predict_mask(model, frame):
-    """원본 크기의 좌심실 예측 마스크(bool)를 돌려준다. 전처리는 datasets.py와 동일."""
-    h, w = frame.shape
+def predict_labels(model, frame, size):
+    """원본 크기의 라벨 번호 예측(0 배경, 1 좌심실, 2 심근, 3 좌심방). 전처리는 datasets.py와 동일."""
     x = torch.from_numpy(frame)[None, None]
-    x = F.interpolate(x, size=(SIZE, SIZE), mode="bilinear",
+    x = F.interpolate(x, size=(size, size), mode="bilinear",
                       align_corners=False, antialias=True)
     x = (x - x.min()) / (x.max() - x.min()).clamp_min(1e-8)
-    logits = model(x.to(DEVICE))                        # (1, 2, 256, 256)
-    score = logits[:, 1:2] - logits[:, 0:1]             # 좌심실 점수 - 배경 점수
-    score = F.interpolate(score, size=(h, w), mode="bilinear", align_corners=False)
-    return (score[0, 0] > 0).cpu().numpy()
+    logits = model(x.to(DEVICE))                        # (1, 클래스 수, size, size)
+    logits = F.interpolate(logits, size=frame.shape, mode="bilinear", align_corners=False)
+    return logits[0].argmax(0).cpu().numpy()
 
 
 @st.cache_data(show_spinner="예측 중...")
 def predict_frame(source, patient, view, phase):
     """같은 모델과 영상이면 다시 계산하지 않는다."""
     frame, _ = read_nifti(frame_path(patient, view, phase))
-    return predict_mask(load_model(*source)[0], frame)
+    model, meta = load_model(*source)
+    return predict_labels(model, frame, meta["size"])
 
 
 # ───────────────────────── 시각화 / 지표 ─────────────────────────
@@ -223,7 +227,7 @@ def compute_ef(patient, source=None):
     영상 파일이 없거나 마스크가 비었으면 None."""
     def load(view, phase):
         if source:
-            return (predict_frame(source, patient, view, phase),
+            return (predict_frame(source, patient, view, phase) == 1,
                     read_nifti(frame_path(patient, view, phase))[1])
         labels, spacing = read_nifti(frame_path(patient, view, phase, "_gt"))
         return labels == 1, spacing
@@ -248,7 +252,6 @@ STYLE = """<style>
 .block-container table{width:100%;word-break:keep-all}
 .lv-head{display:flex;flex-wrap:wrap;align-items:center;gap:6px 14px;margin-bottom:12px}
 .lv-head b{font-size:1.6rem}.lv-head .legend{margin-left:auto}
-.lv-head i{display:inline-block;width:12px;height:12px;border-radius:3px;margin:0 6px 0 14px;box-sizing:border-box}
 .lv-strip{display:grid;grid-template-columns:repeat(5,1fr);background:#000;color:#fff;border-radius:8px;overflow:hidden;margin-bottom:2rem}
 .lv-strip>div+div{border-left:1px solid #3a3d47}.lv-strip img{width:100%;display:block}
 .lv-cap{display:flex;justify-content:space-between;gap:8px;padding:8px 12px;background:#181a21;font-size:.9rem}
@@ -263,13 +266,40 @@ def data_uri(rgb):
     return "data:image/jpeg;base64," + base64.b64encode(buffer.getvalue()).decode()
 
 
-def draw_prediction(pred):
-    """예측(채움) → 정답(윤곽선) → 예측 마스크의 장축(체크했을 때) 순서로 겹쳐 그린다."""
-    image = outline(fill(base, pred, PRED_COLOR, alpha), gt, GT_COLOR, r)
-    return draw_axis(image, pred, (sx, sy), r, alpha) if show_axis else image
+def paint(labels):
+    """체크한 구조만 라벨 색으로 칠한다."""
+    image = base
+    for value, _, color in shown:
+        image = fill(image, labels == value, color, alpha)
+    return image
 
 
-def show_comparison(opened, base, gt, img_gt, patient, view, phase, quality, official):
+def draw_prediction(pred, classes):
+    """예측(채움) → 정답(윤곽선) → 예측 좌심실의 장축(체크했을 때) 순서로 겹쳐 그린다."""
+    image = paint(pred)
+    for value, _, _ in shown:
+        if value < classes:                # 모델이 배우지 않은 구조의 정답은 겹치지 않는다
+            image = outline(image, gt_labels == value, GT_LINE, r)
+    return draw_axis(image, pred == 1, (sx, sy), r, alpha) if show_axis else image
+
+
+def legend():
+    chip = "<i style='display:inline-block;width:12px;height:12px;border-radius:3px;margin:0 6px 0 14px;{}'></i>{}"
+    items = [chip.format(f"background:rgb{color}", name) for _, name, color in shown]
+    if shown:
+        items.append(chip.format("border:2px solid #888;background:#fff", "정답 윤곽"))
+    if show_axis:
+        items.append(chip.format("background:#ffe100", "예측 장축"))
+    return "".join(items)
+
+
+def lv_only_note(opened):
+    """좌심실만 학습한 모델이 있으면 알려 준다."""
+    names = [spec["name"] for spec, meta, _ in opened if meta and meta["classes"] < 4]
+    return f" (좌심실만 예측하는 모델: {', '.join(names)})" if names else ""
+
+
+def show_comparison(opened, img_gt, patient, view, phase, quality, official):
     """위: 모델별 예측을 이어 붙인 한 줄, 아래: 원본, 정답, 비교 표."""
     w, h = VIEW_SIZE
     truth = compute_ef(patient)
@@ -282,20 +312,18 @@ def show_comparison(opened, base, gt, img_gt, patient, view, phase, quality, off
                     f"<small>{html.escape(reason)}</small></div>")
         else:
             pred = predict_frame(meta["source"], patient, view, phase)
-            dice, iou = dice_iou(gt, pred)
+            dice, iou = dice_iou(gt_labels == 1, pred == 1)
             ef = compute_ef(patient, meta["source"])
             value = f"{ef['ef']:.1f}% | {ef_badge(ef['ef'])}" if ef else "— | —"
             gap = f"{ef['ef'] - truth['ef']:+.1f}%p" if ef and truth else "—"
             score, line = f"{dice:.3f}", f"{dice:.3f} | {iou:.3f} | {value} | {gap}"
-            body = f"<img alt='{name} 예측과 정답 윤곽' src='{data_uri(draw_prediction(pred))}'>"
+            body = f"<img alt='{name} 예측과 정답 윤곽' src='{data_uri(draw_prediction(pred, meta['classes']))}'>"
         cells += f"<div><div class='lv-cap'><b>{name}</b><span>Dice {score}</span></div>{body}</div>"
         rows += f"| {name} | {line} |\n"
 
     st.markdown(STYLE + "<div class='lv-head'><b>LV Segmentation Demo</b>"
                 f"<span>{patient} · {view} · {phase} | {ALL} | 화질 {html.escape(quality or '정보 없음')}</span>"
-                "<span class='legend'><i style='background:#ff4646'></i>예측"
-                "<i style='border:3px solid #28dc5a'></i>정답 윤곽"
-                + ("<i style='background:#ffe100'></i>예측 장축" if show_axis else "") + "</span></div>"
+                f"<span class='legend'>{legend()}</span></div>"
                 f"<div class='lv-strip'>{cells}</div>", unsafe_allow_html=True)
 
     c1, c2, c3 = st.columns([1, 1, 2])
@@ -306,8 +334,8 @@ def show_comparison(opened, base, gt, img_gt, patient, view, phase, quality, off
                 f"|:--|--:|--:|--:|:--|--:|\n{rows}")
     c3.caption("정답과 차이 = 모델 마스크로 구한 박출률 − 정답 마스크로 구한 박출률. 0에 가까울수록 정확합니다."
                + ("" if official is None else f" (참고: CAMUS 공식 박출률 {official:.0f}%)"))
-    st.caption("Dice와 IoU는 지금 보는 영상 한 장 기준, 박출률은 2CH·4CH의 ED·ES 네 장으로 구합니다. "
-               "교육용 프로젝트이며 의료 진단에 사용할 수 없습니다.")
+    st.caption("Dice와 IoU는 지금 보는 영상 한 장의 좌심실 기준, 박출률은 2CH·4CH의 ED·ES 네 장으로 구합니다. "
+               "교육용 프로젝트이며 의료 진단에 사용할 수 없습니다." + lv_only_note(opened))
 
 
 # ───────────────────────── 사이드바 ─────────────────────────
@@ -323,6 +351,8 @@ patients = [f"patient{i:04d}" for i in PATIENT_IDS]
 patient = st.sidebar.selectbox("환자 번호", patients, format_func=lambda p: p.replace("patient", ""))
 view = st.sidebar.radio("단면", ["4CH", "2CH"], horizontal=True)
 phase = st.sidebar.radio("시점", ["ED", "ES"], horizontal=True)
+st.sidebar.markdown("표시할 구조")
+shown = [label for label in LABELS if st.sidebar.checkbox(label[1], value=True)]
 alpha = st.sidebar.slider("마스크 투명도", 0.1, 0.9, 0.45, 0.05)
 show_axis = st.sidebar.checkbox("예측 장축 표시", value=True)
 
@@ -334,7 +364,7 @@ if choice != ALL:
         st.error(f"{choice} 모델을 열 수 없습니다. {reason}")
         st.stop()
     st.caption(f"{patient} · {view} · {phase}   |   모델 {choice} "
-               f"({meta['arch']}, epoch {meta['epoch']}, split={meta['split']})")
+               f"({meta['arch']}, {meta['classes']}클래스, 입력 {meta['size']}, epoch {meta['epoch']}, split={meta['split']})")
 
 trained = [spec["name"] for spec, meta, _ in opened
            if meta and patient in training_patients(meta["split"])]
@@ -348,17 +378,17 @@ except Exception as e:
     st.error(f"파일을 읽지 못했습니다: {e}")
     st.stop()
 
-gt = gt_frame == 1
+gt_labels = gt_frame.astype(int)
 base = to_rgb(frame)
 r = max(2, min(frame.shape) // 200)
 img_original = base
-img_gt = outline(fill(base, gt, GT_COLOR, alpha), gt, GT_COLOR, r)
+img_gt = paint(gt_labels)
 info = DATA / "database_nifti" / patient / f"Info_{view}.cfg"
 quality = read_info(info, "ImageQuality")
 
 if choice == ALL:
     official = read_info(info, "EF")
-    show_comparison(opened, base, gt, img_gt, patient, view, phase, quality,
+    show_comparison(opened, img_gt, patient, view, phase, quality,
                     float(official) if official else None)
     st.stop()
 
@@ -369,15 +399,17 @@ st.markdown(f":{badge_color}-badge[화질 {quality or '정보 없음'}]")
 c1, c2, c3 = st.columns(3)
 show_image(c1, img_original, "원본")
 show_image(c2, img_gt, "원본 + 정답 마스크")
-show_image(c3, draw_prediction(pred), "원본 + 정답 + 예측 마스크")
-st.markdown("🟩 **정답(GT)** 윤곽선 · 채움  &nbsp;&nbsp; 🟥 **예측** 채움"
-            + ("  &nbsp;&nbsp; 🟨 **예측 장축**" if show_axis else ""))
+show_image(c3, draw_prediction(pred, meta["classes"]), "원본 + 정답 + 예측 마스크")
+st.markdown(legend(), unsafe_allow_html=True)
+if lv_only_note(opened):
+    st.caption(lv_only_note(opened))
 
 # 정확도 (이 영상 한 장 기준)
+gt, pred = gt_labels == 1, pred == 1
 dice, iou = dice_iou(gt, pred)
 area_gt = gt.sum() * sx * sy / 100       # mm² → cm²
 area_pred = pred.sum() * sx * sy / 100
-st.subheader("정확도")
+st.subheader("정확도 (좌심실)")
 m1, m2, m3, m4 = st.columns(4)
 m1.metric("Dice", f"{dice:.3f}")
 m2.metric("IoU", f"{iou:.3f}")
