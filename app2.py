@@ -52,10 +52,8 @@ DEVICE = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 SIZE = 256  # datasets.py와 같은 입력 크기
 VIEW_SIZE = (640, 528)  # 화면에 보여 줄 사진 크기 (가로, 세로), 모든 환자 공통
 
-# (라벨 번호, 이름, 정답 색)
+# (라벨 번호, 이름, 색) 정답과 예측에 같은 색을 쓴다
 LABELS = [(1, "좌심실", (27, 220, 190)), (2, "심근", (255, 170, 60)), (3, "좌심방", (235, 105, 180))]
-# 예측 색: 정답과 겹친 곳, 한쪽만 칠해진 곳이 서로 다른 색으로 보이게 고른 색
-PRED_COLORS = {1: (240, 40, 40), 2: (60, 100, 255), 3: (150, 235, 50)}
 
 st.set_page_config(page_title="LV Segmentation Demo", layout="wide")
 
@@ -259,28 +257,24 @@ def data_uri(rgb):
     return "data:image/jpeg;base64," + base64.b64encode(buffer.getvalue()).decode()
 
 
-def draw_truth():
-    """원본 위에 체크한 구조의 정답을 칠한다."""
+def paint(labels, alpha):
+    """원본 위에 체크한 구조를 칠한다."""
     image = base
     for value, _, color in shown:
-        image = fill(image, gt_labels == value, color, gt_alpha)
+        image = fill(image, labels == value, color, alpha)
     return image
 
 
 def draw_prediction(pred):
-    """정답 → 예측 → 예측 좌심실의 장축(체크했을 때) 순서로 겹쳐 그린다.
+    """원본 위에 예측을 칠하고, 체크했으면 예측 좌심실의 장축을 그린다.
     예측은 모델이 학습한 구조만 칠해진다. 4클래스 모델이면 심근과 좌심방도 칠해진다."""
-    image = draw_truth()
-    for value, _, _ in shown:
-        image = fill(image, pred == value, PRED_COLORS[value], pred_alpha)
+    image = paint(pred, pred_alpha)
     return draw_axis(image, pred == 1, (sx, sy), r, pred_alpha) if show_axis else image
 
 
 def legend():
     chip = "<i style='display:inline-block;width:12px;height:12px;border-radius:3px;margin:0 6px 0 14px;background:rgb{}'></i>{}"
-    classes = max((meta["classes"] for _, meta, _ in opened if meta), default=0)
-    items = [chip.format(color, f"정답 {name}") for _, name, color in shown]
-    items += [chip.format(PRED_COLORS[value], f"예측 {name}") for value, name, _ in shown if value < classes]
+    items = [chip.format(color, name) for _, name, color in shown]
     if show_axis:
         items.append(chip.format((255, 225, 0), "예측 장축"))
     return "".join(items)
@@ -310,7 +304,7 @@ def show_comparison(opened, img_gt, patient, view, phase, quality, official):
             value = f"{ef['ef']:.1f}% | {ef_badge(ef['ef'])}" if ef else "— | —"
             gap = f"{ef['ef'] - truth['ef']:+.1f}%p" if ef and truth else "—"
             score, line = scores[0], f"{' | '.join(scores)} | {value} | {gap}"
-            body = f"<img alt='{name} 정답 위에 겹친 예측' src='{data_uri(draw_prediction(pred))}'>"
+            body = f"<img alt='{name} 예측' src='{data_uri(draw_prediction(pred))}'>"
         cells += f"<div><div class='lv-cap'><b>{name}</b><span>Dice {score}</span></div>{body}</div>"
         rows += f"| {name} | {line} |\n"
 
@@ -376,7 +370,7 @@ gt_labels = gt_frame.astype(int)
 base = to_rgb(frame)
 r = max(2, min(frame.shape) // 200)
 img_original = base
-img_gt = draw_truth()
+img_gt = paint(gt_labels, gt_alpha)
 info = DATA / "database_nifti" / patient / f"Info_{view}.cfg"
 quality = read_info(info, "ImageQuality")
 
@@ -393,7 +387,7 @@ st.markdown(f":{badge_color}-badge[화질 {quality or '정보 없음'}]")
 c1, c2, c3 = st.columns(3)
 show_image(c1, img_original, "원본")
 show_image(c2, img_gt, "원본 + 정답 마스크")
-show_image(c3, draw_prediction(pred), "원본 + 정답 + 예측 마스크")
+show_image(c3, draw_prediction(pred), "원본 + 예측 마스크")
 st.markdown(legend(), unsafe_allow_html=True)
 if lv_only_note(opened):
     st.caption(lv_only_note(opened))
