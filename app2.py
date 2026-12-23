@@ -266,7 +266,7 @@ def data_uri(rgb):
 def draw_prediction(pred):
     """예측(채움) → 정답(윤곽선) → 예측 마스크의 장축(체크했을 때) 순서로 겹쳐 그린다."""
     image = outline(fill(base, pred, PRED_COLOR, alpha), gt, GT_COLOR, r)
-    return draw_axis(image, pred, (sx, sy), r) if show_axis else image
+    return draw_axis(image, pred, (sx, sy), r, alpha) if show_axis else image
 
 
 def show_comparison(opened, base, gt, img_gt, patient, view, phase, quality, official):

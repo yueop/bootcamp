@@ -16,12 +16,13 @@ def axis_mask(mask, spacing, r=2):
     return (along >= t.min()) & (along <= t.max()) & (across <= r * min(sx, sy))
 
 
-def draw_axis(image, mask, spacing, r=2):
-    """영상 맨 위에 장축을 그린다. 마스크가 비었으면 그대로 돌려준다."""
+def draw_axis(image, mask, spacing, r=2, alpha=1.0):
+    """영상 맨 위에 장축을 그린다. alpha가 작을수록 투명하다. 마스크가 비었으면 그대로 돌려준다."""
     if not mask.any():
         return image
     out = image.copy()
-    out[axis_mask(mask, spacing, r)] = AXIS_COLOR
+    line = axis_mask(mask, spacing, r)
+    out[line] = out[line] * (1 - alpha) + np.array(AXIS_COLOR) * alpha
     return out
 
 
