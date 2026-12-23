@@ -234,6 +234,14 @@ def compute_ef(patient, source=None):
         return None
 
 
+def ef_badge(ef):
+    """박출률 구간 표시: 50 이상 보존(정상), 40 이상 50 미만 경도 저하, 40 미만 저하"""
+    ef = round(ef, 1)                      # 화면에 보이는 숫자와 구간이 어긋나지 않게
+    if ef >= 50:
+        return ":green-badge[보존(정상)]"
+    return ":yellow-badge[경도 저하]" if ef >= 40 else ":red-badge[저하]"
+
+
 # ───────────────────────── 전체 비교 화면 ─────────────────────────
 STYLE = """<style>
 .block-container{padding:3.2rem 2.5rem 1rem}
@@ -266,9 +274,9 @@ def show_comparison(opened, base, gt, img_gt, patient, view, phase, quality, off
     w, h = VIEW_SIZE
     truth = compute_ef(patient)
     cells = ""
-    rows = f"| **정답 (GT)** | — | — | {truth['ef']:.1f}% | 기준 |\n" if truth else ""
+    rows = f"| **정답 (GT)** | — | — | {truth['ef']:.1f}% | {ef_badge(truth['ef'])} | 기준 |\n" if truth else ""
     for spec, meta, reason in opened:
-        name, score, line = html.escape(spec["name"]), "—", "— | — | — | —"
+        name, score, line = html.escape(spec["name"]), "—", "— | — | — | — | —"
         if meta is None:
             body = (f"<div class='lv-none' style='aspect-ratio:{w}/{h}'>예측 결과 자리"
                     f"<small>{html.escape(reason)}</small></div>")
@@ -276,7 +284,7 @@ def show_comparison(opened, base, gt, img_gt, patient, view, phase, quality, off
             pred = predict_frame(meta["source"], patient, view, phase)
             dice, iou = dice_iou(gt, pred)
             ef = compute_ef(patient, meta["source"])
-            value = f"{ef['ef']:.1f}%" if ef else "—"
+            value = f"{ef['ef']:.1f}% | {ef_badge(ef['ef'])}" if ef else "— | —"
             gap = f"{ef['ef'] - truth['ef']:+.1f}%p" if ef and truth else "—"
             score, line = f"{dice:.3f}", f"{dice:.3f} | {iou:.3f} | {value} | {gap}"
             body = f"<img alt='{name} 예측과 정답 윤곽' src='{data_uri(draw_prediction(pred))}'>"
@@ -290,12 +298,12 @@ def show_comparison(opened, base, gt, img_gt, patient, view, phase, quality, off
                 + ("<i style='background:#ffe100'></i>예측 장축" if show_axis else "") + "</span></div>"
                 f"<div class='lv-strip'>{cells}</div>", unsafe_allow_html=True)
 
-    c1, c2, c3 = st.columns([1, 1, 1.5])
+    c1, c2, c3 = st.columns([1, 1, 2])
     for column, title, image in ((c1, "원본", base), (c2, "정답 (GT)", img_gt)):
         column.markdown(f"**{title}**")
         show_image(column, image, None)
-    c3.markdown(f"**모델 비교**\n\n| 모델 | Dice | IoU | 박출률 | 정답과 차이 |\n"
-                f"|:--|--:|--:|--:|--:|\n{rows}")
+    c3.markdown(f"**모델 비교**\n\n| 모델 | Dice | IoU | 박출률 | 구간 | 정답과 차이 |\n"
+                f"|:--|--:|--:|--:|:--|--:|\n{rows}")
     c3.caption("정답과 차이 = 모델 마스크로 구한 박출률 − 정답 마스크로 구한 박출률. 0에 가까울수록 정확합니다."
                + ("" if official is None else f" (참고: CAMUS 공식 박출률 {official:.0f}%)"))
     st.caption("Dice와 IoU는 지금 보는 영상 한 장 기준, 박출률은 2CH·4CH의 ED·ES 네 장으로 구합니다. "
@@ -389,6 +397,8 @@ if None in ef.values():
 else:
     e1.metric("정답 기준", f"{ef['gt']['ef']:.1f} %")
     e2.metric("예측 기준", f"{ef['pred']['ef']:.1f} %")
+    e1.markdown(ef_badge(ef["gt"]["ef"]))
+    e2.markdown(ef_badge(ef["pred"]["ef"]))
     e3.metric("차이", f"{abs(ef['gt']['ef'] - ef['pred']['ef']):.1f} %p")
     st.table({"": ["EDV (mL)", "ESV (mL)"],
               "정답": [f"{ef['gt']['edv']:.1f}", f"{ef['gt']['esv']:.1f}"],
