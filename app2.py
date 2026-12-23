@@ -283,7 +283,7 @@ def draw_prediction(pred):
     """예측(채움) → 정답(윤곽선) → 예측 좌심실의 장축(체크했을 때) 순서로 겹쳐 그린다.
     색은 모델이 예측한 구조만 칠한다. 4클래스 모델이면 심근과 좌심방도 칠해진다."""
     values = [value for value, _, _ in shown]
-    image = outline(paint(pred), np.where(np.isin(gt_labels, values), gt_labels, 0), GT_LINE, r)
+    image = outline(paint(pred), np.where(np.isin(gt_labels, values), gt_labels, 0), GT_LINE, r + 1)
     return draw_axis(image, pred == 1, (sx, sy), r, alpha) if show_axis else image
 
 
