@@ -186,16 +186,20 @@ def fill(rgb, mask, color, alpha):
     return out.astype(np.uint8)
 
 
-def outline(rgb, labels, color, r):
-    """구조의 경계(두께 r픽셀)를 그린다. 맞닿은 경계는 번호가 큰 쪽에만 그려 두 겹이 되지 않게 한다."""
+def outline(rgb, labels, values, color, r):
+    """values에 있는 구조의 경계(두께 r픽셀)를 그린다. 맞닿은 경계는 번호가 큰 쪽에만 그려 두 겹이 되지 않게 한다.
+    경계의 위치는 항상 전체 라벨로 정하므로, 다른 구조를 켜고 꺼도 선이 움직이지 않는다."""
     h, w = labels.shape
     padded = np.pad(labels, r)
+    chosen = np.isin(padded, values)
     lowest = labels.copy()                 # 주변 r픽셀 안에서 가장 작은 라벨 번호
+    near = np.zeros((h, w), bool)          # 주변 r픽셀 안에 고른 구조가 있는지
     for dy in range(2 * r + 1):
         for dx in range(2 * r + 1):
             lowest = np.minimum(lowest, padded[dy:dy + h, dx:dx + w])
+            near |= chosen[dy:dy + h, dx:dx + w]
     out = rgb.copy()
-    out[labels > lowest] = color
+    out[(labels > lowest) & near] = color
     return out
 
 
@@ -283,7 +287,7 @@ def draw_prediction(pred):
     """예측(채움) → 정답(윤곽선) → 예측 좌심실의 장축(체크했을 때) 순서로 겹쳐 그린다.
     색은 모델이 예측한 구조만 칠한다. 4클래스 모델이면 심근과 좌심방도 칠해진다."""
     values = [value for value, _, _ in shown]
-    image = outline(paint(pred), np.where(np.isin(gt_labels, values), gt_labels, 0), GT_LINE, r + 1)
+    image = outline(paint(pred), gt_labels, values, GT_LINE, r + 1)
     return draw_axis(image, pred == 1, (sx, sy), r, alpha) if show_axis else image
 
 
